@@ -138,19 +138,30 @@ def apply_model_settings(model_choice, use_4bit):
              
     return status
 
-def monitor_stream(cam_id, interval_setting):
+def monitor_stream(source_type, cam_inp, vid_inp, interval_setting):
     state.check_interval = float(interval_setting)
     
     if not ai_engine.ready:
         yield None, "❌ ERROR: No AI Model Loaded. Please use 'System Setup' above.", ""
         return
 
-    cam_source = int(cam_id) if str(cam_id).strip().isdigit() else cam_id
+    if source_type == "Video File":
+        if vid_inp is None:
+             yield None, "❌ Error: No video file uploaded", ""
+             return
+        cam_source = vid_inp
+    else:
+        cam_source = int(cam_inp) if str(cam_inp).strip().isdigit() else cam_inp
+
     cap = cv2.VideoCapture(cam_source)
     
     if not cap.isOpened():
-        yield None, "Error: Cannot open camera", ""
+        yield None, "Error: Cannot open source", ""
         return
+
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    target_fps = fps if (fps > 0 and source_type == "Video File") else 0
+    frame_delay = 1.0 / target_fps if target_fps > 0 else 0.01
 
     state.running = True
     state.frame_for_ai = None
@@ -161,6 +172,7 @@ def monitor_stream(cam_id, interval_setting):
 
     try:
         while state.running:
+            start_loop = time.time()
             ret, frame = cap.read()
             if not ret: break
             
@@ -193,7 +205,10 @@ def monitor_stream(cam_id, interval_setting):
             cv2.putText(frame_rgb, display_text[:90], (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
             
             yield frame_rgb, ai_text, "\n".join(state.log_history)
-            time.sleep(0.01)
+            
+            elapsed = time.time() - start_loop
+            sleep_time = max(0.001, frame_delay - elapsed)
+            time.sleep(sleep_time)
             
     finally:
         state.running = False
@@ -236,7 +251,10 @@ with gr.Blocks(title="Sentinel AI - Multi-Model") as demo:
                     live_display = gr.Image(label="Live Feed", streaming=True)
                 
                 with gr.Column(scale=1):
+                    source_choice = gr.Radio(["Camera", "Video File"], label="Input Source", value="Camera")
                     cam_input = gr.Textbox(value="0", label="Camera Source (0 or RTSP)")
+                    video_input = gr.Video(label="Upload Video", visible=False, sources=["upload"])
+                    
                     interval_slider = gr.Slider(1, 30, 5, step=1, label="AI Check Interval (s)")
                     
                     with gr.Row():
@@ -246,7 +264,15 @@ with gr.Blocks(title="Sentinel AI - Multi-Model") as demo:
                     current_status = gr.Textbox(label="Last AI Result")
                     log_box = gr.TextArea(label="Activity Log", lines=10)
 
-            start_btn.click(monitor_stream, inputs=[cam_input, interval_slider], outputs=[live_display, current_status, log_box])
+            def toggle_inputs(choice):
+                return {
+                    cam_input: gr.update(visible=choice == "Camera"),
+                    video_input: gr.update(visible=choice == "Video File")
+                }
+            
+            source_choice.change(toggle_inputs, inputs=[source_choice], outputs=[cam_input, video_input])
+            
+            start_btn.click(monitor_stream, inputs=[source_choice, cam_input, video_input, interval_slider], outputs=[live_display, current_status, log_box])
             stop_btn.click(stop_monitoring, outputs=[current_status])
 
         with gr.Tab("Investigate Footage"):
